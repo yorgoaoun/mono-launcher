@@ -13,12 +13,12 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.net.Uri;
-import android.graphics.drawable.GradientDrawable;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -239,16 +239,11 @@ public class MainActivity extends Activity {
 
         LinearLayout card = new LinearLayout(this);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(20), dp(12), dp(16), dp(16));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xCC202020);
-        bg.setCornerRadius(dp(24));
-        card.setBackground(bg);
         card.addView(clock, new LinearLayout.LayoutParams(0, -2, 1));
         card.addView(sky, new LinearLayout.LayoutParams(dp(92), -2));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(14);
+        lp.topMargin = dp(8);
         box.addView(card, lp);
 
         event = text(14, 0xFFDDDDDD);
@@ -260,11 +255,6 @@ public class MainActivity extends Activity {
 
         music = new LinearLayout(this);
         music.setGravity(Gravity.CENTER_VERTICAL);
-        music.setPadding(dp(16), dp(8), dp(4), dp(8));
-        GradientDrawable outline = new GradientDrawable();
-        outline.setStroke(dp(1), 0x55FFFFFF);
-        outline.setCornerRadius(dp(24));
-        music.setBackground(outline);
         LinearLayout names = new LinearLayout(this);
         names.setOrientation(LinearLayout.VERTICAL);
         song = text(14, Color.WHITE);
@@ -286,11 +276,7 @@ public class MainActivity extends Activity {
 
         TextView search = text(14, 0xFFAAAAAA);
         search.setText("Search apps");
-        search.setPadding(dp(16), dp(10), dp(16), dp(10));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xCC202020);
-        pill.setCornerRadius(dp(24));
-        search.setBackground(pill);
+        search.setPadding(0, dp(10), 0, dp(10));
         search.setOnClickListener(v -> openSearch());
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
         sp.topMargin = dp(12);
@@ -756,16 +742,13 @@ public class MainActivity extends Activity {
     }
 
     private void homeStyleButton(String label, View.OnClickListener click) {
-        TextView b = text(15, Color.BLACK);
+        TextView b = text(15, Color.WHITE);
         b.setText(label);
-        b.setPadding(dp(20), dp(12), dp(20), dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(24));
-        b.setBackground(bg);
+        b.setPaintFlags(b.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        b.setPadding(0, dp(10), 0, dp(10));
         b.setOnClickListener(click);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.topMargin = dp(16);
+        lp.topMargin = dp(8);
         list.addView(b, lp);
     }
 
