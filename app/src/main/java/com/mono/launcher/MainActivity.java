@@ -1,6 +1,7 @@
 package com.mono.launcher;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -18,6 +19,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -27,10 +29,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final class App {
@@ -39,7 +41,12 @@ public class MainActivity extends Activity {
     }
 
     private final List<App> apps = new ArrayList<>();
-    private Set<String> favorites;
+    private final List<String> favorites = new ArrayList<>(); // in your order
+    private boolean editing;
+    private Weather weather;
+    private Weather.Icon weatherIcon;
+    private TextView temperature;
+    private TextView place;
     private SharedPreferences prefs;
     private Icons icons;
     private LinearLayout list;
@@ -54,6 +61,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("mono", MODE_PRIVATE);
         icons = new Icons(this);
+        weather = new Weather(prefs);
 
         FrameLayout root = new FrameLayout(this);
         waves = new Waves(this);
@@ -80,6 +88,7 @@ public class MainActivity extends Activity {
         Alphabet alphabet = new Alphabet(this, next -> {
             if (next == null ? letter != null : !next.equals(letter)) {
                 letter = next;
+                editing = false;
                 show();
             }
         });
@@ -93,18 +102,27 @@ public class MainActivity extends Activity {
         icons.reload();
         loadApps();
         updateHeader();
+        updateWeather();
+        weather.refresh(ok -> updateWeather());
         letter = null;
+        editing = false;
+        if (favorites.isEmpty() && !prefs.getBoolean("asked", false)) {
+            editing = true; // first time: ask which apps go first
+            prefs.edit().putBoolean("asked", true).apply();
+        }
         show();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         letter = null;
+        editing = false;
         show();
     }
 
     @Override public void onBackPressed() {
         letter = null; // a home screen never closes
+        editing = false;
         show();
     }
 
@@ -114,32 +132,50 @@ public class MainActivity extends Activity {
         greeting = text(18, Color.WHITE);
         box.addView(greeting);
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(12), dp(20), dp(16));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xCC202020);
-        bg.setCornerRadius(dp(24));
-        card.setBackground(bg);
+        LinearLayout clock = new LinearLayout(this);
+        clock.setOrientation(LinearLayout.VERTICAL);
 
         TextClock time = new TextClock(this);
         time.setFormat12Hour("hh:mm");
         time.setFormat24Hour("HH:mm");
-        time.setTextSize(60);
+        time.setTextSize(52);
         time.setTextColor(Color.WHITE);
         time.setFontFeatureSettings("tnum");
         time.setTypeface(android.graphics.Typeface.create("sans-serif-thin", 0));
-        card.addView(time);
+        clock.addView(time);
 
         TextClock date = new TextClock(this);
         date.setFormat12Hour("EEE, MMM d");
         date.setFormat24Hour("EEE, MMM d");
         date.setTextSize(14);
         date.setTextColor(0xFFCCCCCC);
-        card.addView(date);
+        clock.addView(date);
 
         battery = text(14, 0xFFCCCCCC);
-        card.addView(battery);
+        clock.addView(battery);
+
+        LinearLayout sky = new LinearLayout(this);
+        sky.setOrientation(LinearLayout.VERTICAL);
+        sky.setGravity(Gravity.CENTER_HORIZONTAL);
+        sky.setPadding(dp(8), 0, 0, 0);
+        weatherIcon = new Weather.Icon(this);
+        sky.addView(weatherIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        temperature = text(24, Color.WHITE);
+        sky.addView(temperature);
+        place = text(12, 0xFFAAAAAA);
+        place.setGravity(Gravity.CENTER);
+        sky.addView(place);
+        sky.setOnClickListener(v -> askCity());
+
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(20), dp(12), dp(16), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xCC202020);
+        bg.setCornerRadius(dp(24));
+        card.setBackground(bg);
+        card.addView(clock, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(sky, new LinearLayout.LayoutParams(dp(92), -2));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(14);
@@ -160,6 +196,127 @@ public class MainActivity extends Activity {
         battery.setText("Battery " + (level * 100 / Math.max(scale, 1)) + "%" + (charging ? " · charging" : ""));
     }
 
+    private void updateWeather() {
+        boolean set = !weather.city().isEmpty();
+        weatherIcon.set(weather.code(), weather.day());
+        temperature.setText(set ? weather.temperature() : "+");
+        String condition = weather.condition();
+        place.setText(!set ? "Add city" : condition.isEmpty() ? weather.city() : condition + "\n" + weather.city());
+    }
+
+    private void askCity() {
+        EditText input = new EditText(this);
+        input.setHint("City name, like Beirut");
+        input.setSingleLine(true);
+        input.setText(weather.city());
+        new AlertDialog.Builder(this)
+                .setTitle("Weather city")
+                .setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) return;
+                    weather.setCity(name, ok -> {
+                        updateWeather();
+                        if (!ok) Toast.makeText(this, "Couldn't get the weather. Check the city and internet.",
+                                Toast.LENGTH_LONG).show();
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void saveFavorites() {
+        prefs.edit().putString("order", String.join("\n", favorites)).remove("favorites").apply();
+    }
+
+    private App find(String key) {
+        for (App a : apps) {
+            if (a.component.flattenToString().equals(key)) return a;
+        }
+        return null;
+    }
+
+    private void toggleFavorite(String key) {
+        if (!favorites.remove(key)) favorites.add(key);
+        saveFavorites();
+    }
+
+    /** Pick which apps go first, and in what order. */
+    private void showEditor() {
+        int at = scroll.getScrollY();
+        list.removeAllViews();
+        TextView title = text(26, Color.WHITE);
+        title.setText("Your favorites");
+        list.addView(title);
+        note("Tap an app to add it. Use ↑ to move it up.");
+        homeStyleButton("Done", v -> {
+            editing = false;
+            scroll.scrollTo(0, 0);
+            show();
+        });
+        space(12);
+        for (int i = 0; i < favorites.size(); i++) {
+            App a = find(favorites.get(i));
+            if (a == null) continue; // uninstalled
+            final int index = i;
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(editorRow(a, ""), new LinearLayout.LayoutParams(0, -2, 1));
+            line.addView(control("↑", v -> {
+                if (index == 0) return;
+                Collections.swap(favorites, index, index - 1);
+                saveFavorites();
+                showEditor();
+            }));
+            line.addView(control("✕", v -> {
+                favorites.remove(index);
+                saveFavorites();
+                showEditor();
+            }));
+            list.addView(line);
+        }
+        note("All apps");
+        for (App a : apps) {
+            String key = a.component.flattenToString();
+            if (favorites.contains(key)) continue;
+            View r = editorRow(a, "   +");
+            r.setOnClickListener(v -> {
+                toggleFavorite(key);
+                showEditor();
+            });
+            list.addView(r);
+        }
+        scroll.post(() -> {
+            scroll.scrollTo(0, at);
+            animateScroll();
+        });
+    }
+
+    private View editorRow(App a, String suffix) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(icons.get(a.component));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        TextView name = text(16, Color.WHITE);
+        name.setText(a.label + suffix);
+        name.setSingleLine(true);
+        name.setPadding(dp(18), 0, 0, 0);
+        row.addView(name);
+        return row;
+    }
+
+    private View control(String symbol, View.OnClickListener click) {
+        TextView t = text(20, Color.WHITE);
+        t.setText(symbol);
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(click);
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(44)));
+        return t;
+    }
+
     private void loadApps() {
         apps.clear();
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -171,7 +328,13 @@ public class MainActivity extends Activity {
             apps.add(a);
         }
         apps.sort((x, y) -> x.label.compareToIgnoreCase(y.label));
-        favorites = new HashSet<>(prefs.getStringSet("favorites", new HashSet<>()));
+        favorites.clear();
+        String order = prefs.getString("order", null);
+        if (order == null) { // favorites saved by the previous version
+            favorites.addAll(prefs.getStringSet("favorites", new HashSet<>()));
+        } else if (!order.isEmpty()) {
+            Collections.addAll(favorites, order.split("\n"));
+        }
     }
 
     private static String initial(String label) {
@@ -181,18 +344,28 @@ public class MainActivity extends Activity {
     }
 
     private void show() {
+        if (editing) {
+            showEditor();
+            return;
+        }
         list.removeAllViews();
         scroll.scrollTo(0, 0);
         if (letter == null) {
             list.addView(header);
             space(28);
-            for (App a : apps) {
-                if (favorites.contains(a.component.flattenToString())) list.addView(row(a));
+            for (String key : favorites) {
+                App a = find(key);
+                if (a != null) list.addView(row(a));
             }
             if (favorites.isEmpty()) {
                 note("Slide A–Z on the right.\nPress and hold an app to add it here."
                         + (icons.hasPack() ? "" : "\nInstall Lawnicons for the line logos."));
             }
+            homeStyleButton(favorites.isEmpty() ? "Choose favorites" : "Edit favorites", v -> {
+                editing = true;
+                scroll.scrollTo(0, 0);
+                show();
+            });
             if (!isDefaultHome()) homeButton("Set as my home screen");
             space(56);
             String current = "";
@@ -266,6 +439,10 @@ public class MainActivity extends Activity {
     }
 
     private void homeButton(String label) {
+        homeStyleButton(label, v -> chooseHome());
+    }
+
+    private void homeStyleButton(String label, View.OnClickListener click) {
         TextView b = text(15, Color.BLACK);
         b.setText(label);
         b.setPadding(dp(20), dp(12), dp(20), dp(12));
@@ -273,7 +450,7 @@ public class MainActivity extends Activity {
         bg.setColor(Color.WHITE);
         bg.setCornerRadius(dp(24));
         b.setBackground(bg);
-        b.setOnClickListener(v -> chooseHome());
+        b.setOnClickListener(click);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.topMargin = dp(16);
         list.addView(b, lp);
@@ -326,9 +503,8 @@ public class MainActivity extends Activity {
         });
         row.setOnLongClickListener(v -> {
             String key = a.component.flattenToString();
-            boolean added = !favorites.remove(key);
-            if (added) favorites.add(key);
-            prefs.edit().putStringSet("favorites", new HashSet<>(favorites)).apply();
+            toggleFavorite(key);
+            boolean added = favorites.contains(key);
             Toast.makeText(this, a.label + (added ? " added to home" : " removed from home"),
                     Toast.LENGTH_SHORT).show();
             if (letter == null) show();
