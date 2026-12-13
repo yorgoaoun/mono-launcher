@@ -1,24 +1,41 @@
 package com.mono.launcher;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.content.ComponentName;
+import android.content.ContentUris;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.Cursor;
 import android.graphics.Color;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.graphics.drawable.GradientDrawable;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.CalendarContract;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -28,8 +45,10 @@ import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -43,6 +62,22 @@ public class MainActivity extends Activity {
     private final List<App> apps = new ArrayList<>();
     private final List<String> favorites = new ArrayList<>(); // in your order
     private boolean editing;
+    private boolean searching;
+    private final Handler tick = new Handler(Looper.getMainLooper());
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            updateMusic();
+            tick.postDelayed(this, 2000);
+        }
+    };
+    private LinearLayout music;
+    private TextView song;
+    private TextView artist;
+    private Control playButton;
+    private MediaController player;
+    private TextView event;
+    private float downX, downY;
+    private int downScroll;
     private Weather weather;
     private Weather.Icon weatherIcon;
     private TextView temperature;
@@ -65,6 +100,7 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         waves = new Waves(this);
+        waves.setStyle(prefs.getInt("style", 0));
         root.addView(waves);
 
         LinearLayout page = new LinearLayout(this);
@@ -89,6 +125,7 @@ public class MainActivity extends Activity {
             if (next == null ? letter != null : !next.equals(letter)) {
                 letter = next;
                 editing = false;
+                closeSearch();
                 show();
             }
         });
@@ -106,6 +143,12 @@ public class MainActivity extends Activity {
         weather.refresh(ok -> updateWeather());
         letter = null;
         editing = false;
+        closeSearch();
+        Notes.onChange = this::updateNotes;
+        updateEvent();
+        tick.removeCallbacks(poll);
+        poll.run();
+        waves.play();
         if (favorites.isEmpty() && !prefs.getBoolean("asked", false)) {
             editing = true; // first time: ask which apps go first
             prefs.edit().putBoolean("asked", true).apply();
@@ -117,12 +160,39 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         letter = null;
         editing = false;
+        closeSearch();
         show();
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        tick.removeCallbacks(poll);
+        Notes.onChange = null;
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        updateEvent();
+    }
+
+    /** Pull down from the top of the home screen to search. */
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downX = e.getX();
+            downY = e.getY();
+            downScroll = scroll.getScrollY();
+        } else if (e.getActionMasked() == MotionEvent.ACTION_UP && letter == null && !editing && !searching
+                && downScroll == 0 && downX < scroll.getWidth() && e.getY() - downY > dp(140)) {
+            super.dispatchTouchEvent(e);
+            openSearch();
+            return true;
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     @Override public void onBackPressed() {
         letter = null; // a home screen never closes
         editing = false;
+        closeSearch();
         show();
     }
 
@@ -180,6 +250,51 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(14);
         box.addView(card, lp);
+
+        event = text(14, 0xFFDDDDDD);
+        event.setPadding(dp(4), dp(12), dp(4), 0);
+        event.setSingleLine(true);
+        event.setEllipsize(TextUtils.TruncateAt.END);
+        event.setVisibility(View.GONE);
+        box.addView(event);
+
+        music = new LinearLayout(this);
+        music.setGravity(Gravity.CENTER_VERTICAL);
+        music.setPadding(dp(16), dp(8), dp(4), dp(8));
+        GradientDrawable outline = new GradientDrawable();
+        outline.setStroke(dp(1), 0x55FFFFFF);
+        outline.setCornerRadius(dp(24));
+        music.setBackground(outline);
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        song = text(14, Color.WHITE);
+        artist = text(12, 0xFFAAAAAA);
+        for (TextView t : new TextView[]{song, artist}) {
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            names.addView(t);
+        }
+        music.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        music.addView(musicButton(Control.PREVIOUS));
+        playButton = musicButton(Control.PLAY);
+        music.addView(playButton);
+        music.addView(musicButton(Control.NEXT));
+        music.setVisibility(View.GONE);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-1, -2);
+        mp.topMargin = dp(12);
+        box.addView(music, mp);
+
+        TextView search = text(14, 0xFFAAAAAA);
+        search.setText("Search apps");
+        search.setPadding(dp(16), dp(10), dp(16), dp(10));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xCC202020);
+        pill.setCornerRadius(dp(24));
+        search.setBackground(pill);
+        search.setOnClickListener(v -> openSearch());
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
+        sp.topMargin = dp(12);
+        box.addView(search, sp);
         return box;
     }
 
@@ -317,6 +432,205 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    private void setNote(View row, App a) {
+        TextView latest = row.findViewWithTag("note");
+        TextView name = row.findViewWithTag("name");
+        String line = Notes.latest.get(a.component.getPackageName());
+        latest.setText(line);
+        latest.setVisibility(line == null ? View.GONE : View.VISIBLE);
+        name.setText(line == null ? a.label : a.label + "  •");
+    }
+
+    private void updateNotes() {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            if (v.getTag() instanceof App) setNote(v, (App) v.getTag());
+        }
+        LinearLayout results = list.findViewWithTag("results");
+        if (results != null) {
+            for (int i = 0; i < results.getChildCount(); i++) {
+                View v = results.getChildAt(i);
+                setNote(v, (App) v.getTag());
+            }
+        }
+    }
+
+    private boolean notesAllowed() {
+        String on = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        return on != null && on.contains(getPackageName() + "/");
+    }
+
+    private void askNotes() {
+        new AlertDialog.Builder(this)
+                .setTitle("Notifications and music")
+                .setMessage("Turn on Mono on the next screen. Message text will show on your home screen.\n\n"
+                        + "If it says Restricted setting: phone Settings, Apps, Mono, the three dots, "
+                        + "Allow restricted settings.")
+                .setPositiveButton("Continue", (d, w) ->
+                        startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private Control musicButton(int kind) {
+        Control button = new Control(this, kind);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+        button.setOnClickListener(v -> {
+            if (player == null) return;
+            if (kind == Control.PREVIOUS) player.getTransportControls().skipToPrevious();
+            else if (kind == Control.NEXT) player.getTransportControls().skipToNext();
+            else if (isPlaying(player)) player.getTransportControls().pause();
+            else player.getTransportControls().play();
+            tick.postDelayed(this::updateMusic, 350);
+        });
+        return button;
+    }
+
+    private static boolean isPlaying(MediaController c) {
+        PlaybackState state = c.getPlaybackState();
+        return state != null && state.getState() == PlaybackState.STATE_PLAYING;
+    }
+
+    private void updateMusic() {
+        player = null;
+        if (notesAllowed()) {
+            try {
+                MediaSessionManager sessions = getSystemService(MediaSessionManager.class);
+                for (MediaController c : sessions.getActiveSessions(new ComponentName(this, Notes.class))) {
+                    if (player == null || isPlaying(c)) player = c;
+                    if (isPlaying(c)) break;
+                }
+            } catch (SecurityException ignored) {
+                // access not ready yet
+            }
+        }
+        MediaMetadata data = player == null ? null : player.getMetadata();
+        CharSequence title = data == null ? null : data.getText(MediaMetadata.METADATA_KEY_TITLE);
+        if (title == null) {
+            music.setVisibility(View.GONE);
+            return;
+        }
+        song.setText(title);
+        artist.setText(data.getText(MediaMetadata.METADATA_KEY_ARTIST));
+        playButton.set(isPlaying(player) ? Control.PAUSE : Control.PLAY);
+        music.setVisibility(View.VISIBLE);
+    }
+
+    private void updateEvent() {
+        event.setVisibility(View.GONE);
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return;
+        long now = System.currentTimeMillis();
+        Uri.Builder range = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(range, now);
+        ContentUris.appendId(range, now + 7L * 24 * 60 * 60 * 1000);
+        String[] columns = {CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN};
+        try (Cursor c = getContentResolver().query(range.build(), columns,
+                "allDay=0 AND visible=1", null, "begin ASC")) {
+            if (c == null || !c.moveToFirst()) return;
+            long id = c.getLong(0);
+            long begin = c.getLong(2);
+            String time = DateFormat.getTimeFormat(this).format(new Date(begin));
+            String day = android.text.format.DateUtils.isToday(begin)
+                    ? "" : new SimpleDateFormat("EEE ", Locale.getDefault()).format(new Date(begin));
+            event.setText("Next · " + day + time + " · " + c.getString(1));
+            event.setVisibility(View.VISIBLE);
+            event.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)));
+                } catch (RuntimeException e) {
+                    Toast.makeText(this, "No calendar app", Toast.LENGTH_SHORT).show();
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // calendar not available
+        }
+    }
+
+    private void openSearch() {
+        searching = true;
+        list.removeAllViews();
+        scroll.scrollTo(0, 0);
+        EditText input = new EditText(this);
+        input.setHint("Search apps");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(0xFF777777);
+        input.setTextSize(26);
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_GO);
+        list.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setTag("results");
+        list.addView(results);
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence t, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable t) {
+                String q = t.toString().trim().toLowerCase(Locale.ROOT);
+                results.removeAllViews();
+                if (q.isEmpty()) return;
+                for (App app : apps) {
+                    if (app.label.toLowerCase(Locale.ROOT).contains(q)) results.addView(row(app));
+                }
+            }
+        });
+        input.setOnEditorActionListener((v, action, e) -> {
+            if (results.getChildCount() > 0) results.getChildAt(0).performClick();
+            return true;
+        });
+        input.requestFocus();
+        input.postDelayed(() -> getSystemService(InputMethodManager.class)
+                .showSoftInput(input, InputMethodManager.SHOW_IMPLICIT), 120);
+        animateScroll();
+    }
+
+    private void closeSearch() {
+        if (!searching) return;
+        searching = false;
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(list.getWindowToken(), 0);
+    }
+
+    private void editFavorites() {
+        editing = true;
+        scroll.scrollTo(0, 0);
+        show();
+    }
+
+    private void openSettings() {
+        String[] options = {"Edit favorites", "Background", "Weather city", "Notifications and music",
+                "Calendar events", "Home screen app"};
+        new AlertDialog.Builder(this)
+                .setTitle("Mono settings")
+                .setItems(options, (d, which) -> {
+                    if (which == 0) editFavorites();
+                    else if (which == 1) chooseStyle();
+                    else if (which == 2) askCity();
+                    else if (which == 3) askNotes();
+                    else if (which == 4) {
+                        if (checkSelfPermission(Manifest.permission.READ_CALENDAR)
+                                == PackageManager.PERMISSION_GRANTED) {
+                            Toast.makeText(this, "Calendar is on", Toast.LENGTH_SHORT).show();
+                        } else {
+                            requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 2);
+                        }
+                    } else chooseHome();
+                })
+                .show();
+    }
+
+    private void chooseStyle() {
+        new AlertDialog.Builder(this)
+                .setTitle("Background")
+                .setSingleChoiceItems(Waves.STYLES, prefs.getInt("style", 0), (d, which) -> {
+                    prefs.edit().putInt("style", which).apply();
+                    waves.setStyle(which);
+                    d.dismiss();
+                })
+                .show();
+    }
+
     private void loadApps() {
         apps.clear();
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -344,6 +658,7 @@ public class MainActivity extends Activity {
     }
 
     private void show() {
+        if (searching) return; // typing: leave the results alone
         if (editing) {
             showEditor();
             return;
@@ -361,12 +676,10 @@ public class MainActivity extends Activity {
                 note("Slide A–Z on the right.\nPress and hold an app to add it here."
                         + (icons.hasPack() ? "" : "\nInstall Lawnicons for the line logos."));
             }
-            homeStyleButton(favorites.isEmpty() ? "Choose favorites" : "Edit favorites", v -> {
-                editing = true;
-                scroll.scrollTo(0, 0);
-                show();
-            });
+            if (favorites.isEmpty()) homeStyleButton("Choose favorites", v -> editFavorites());
+            if (!notesAllowed()) homeStyleButton("Allow notifications", v -> askNotes());
             if (!isDefaultHome()) homeButton("Set as my home screen");
+            homeStyleButton("Settings", v -> openSettings());
             space(56);
             String current = "";
             for (App a : apps) {
@@ -376,7 +689,7 @@ public class MainActivity extends Activity {
                 }
                 list.addView(row(a));
             }
-            if (isDefaultHome()) homeButton("Change home screen app");
+            homeStyleButton("Settings", v -> openSettings());
         } else {
             TextView title = text(32, Color.WHITE);
             title.setText(letter);
@@ -478,7 +791,19 @@ public class MainActivity extends Activity {
         TextView name = text(17, Color.WHITE);
         name.setText(a.label);
         name.setPadding(dp(22), 0, 0, 0);
-        row.addView(name);
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.addView(name);
+        TextView latest = text(13, 0xFF999999);
+        latest.setSingleLine(true);
+        latest.setEllipsize(TextUtils.TruncateAt.END);
+        latest.setPadding(dp(22), dp(2), 0, 0);
+        words.addView(latest);
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setTag(a);
+        latest.setTag("note");
+        name.setTag("name");
+        setNote(row, a);
 
         row.setOnTouchListener((v, e) -> { // shrink a little while pressed
             int action = e.getActionMasked();
