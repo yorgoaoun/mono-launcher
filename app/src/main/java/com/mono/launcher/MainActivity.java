@@ -1,18 +1,23 @@
 package com.mono.launcher;
 
 import android.app.Activity;
+import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -40,6 +45,7 @@ public class MainActivity extends Activity {
     private LinearLayout list;
     private LinearLayout header;
     private ScrollView scroll;
+    private Waves waves;
     private TextView greeting;
     private TextView battery;
     private String letter; // null = home, "#"/"A".. = that letter
@@ -50,29 +56,35 @@ public class MainActivity extends Activity {
         icons = new Icons(this);
 
         FrameLayout root = new FrameLayout(this);
-        root.addView(new Waves(this));
+        waves = new Waves(this);
+        root.addView(waves);
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setFitsSystemWindows(true);
-        page.setPadding(dp(28), dp(36), dp(48), dp(8));
+        page.setPadding(dp(28), dp(12), dp(48), 0);
 
         header = buildHeader();
-        page.addView(header);
 
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(24), 0, dp(40));
+        list.setClipChildren(false);
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1);
-        lp.topMargin = dp(28);
-        page.addView(scroll, lp);
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> animateScroll());
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(page);
 
-        FrameLayout.LayoutParams side = new FrameLayout.LayoutParams(dp(36), dp(460),
-                Gravity.END | Gravity.CENTER_VERTICAL);
-        root.addView(buildAlphabet(), side);
+        Alphabet alphabet = new Alphabet(this, next -> {
+            if (next == null ? letter != null : !next.equals(letter)) {
+                letter = next;
+                show();
+            }
+        });
+        root.addView(alphabet, new FrameLayout.LayoutParams(dp(160), dp(470),
+                Gravity.END | Gravity.CENTER_VERTICAL));
         setContentView(root);
     }
 
@@ -148,31 +160,6 @@ public class MainActivity extends Activity {
         battery.setText("Battery " + (level * 100 / Math.max(scale, 1)) + "%" + (charging ? " · charging" : ""));
     }
 
-    private View buildAlphabet() {
-        final String letters = "★#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        final LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < letters.length(); i++) {
-            TextView t = text(11, 0xFFBBBBBB);
-            t.setText(letters.substring(i, i + 1));
-            t.setGravity(Gravity.CENTER);
-            column.addView(t, new LinearLayout.LayoutParams(-1, 0, 1));
-        }
-        column.setOnTouchListener((v, e) -> {
-            if (e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE) {
-                int i = (int) (e.getY() / v.getHeight() * letters.length());
-                i = Math.max(0, Math.min(letters.length() - 1, i));
-                String next = i == 0 ? null : letters.substring(i, i + 1);
-                if (next == null ? letter != null : !next.equals(letter)) {
-                    letter = next;
-                    show();
-                }
-            }
-            return true;
-        });
-        return column;
-    }
-
     private void loadApps() {
         apps.clear();
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -196,24 +183,111 @@ public class MainActivity extends Activity {
     private void show() {
         list.removeAllViews();
         scroll.scrollTo(0, 0);
-        header.setVisibility(letter == null ? View.VISIBLE : View.GONE);
-        if (letter != null) {
+        if (letter == null) {
+            list.addView(header);
+            space(28);
+            for (App a : apps) {
+                if (favorites.contains(a.component.flattenToString())) list.addView(row(a));
+            }
+            if (favorites.isEmpty()) {
+                note("Slide A–Z on the right.\nPress and hold an app to add it here."
+                        + (icons.hasPack() ? "" : "\nInstall Lawnicons for the line logos."));
+            }
+            if (!isDefaultHome()) homeButton("Set as my home screen");
+            space(56);
+            String current = "";
+            for (App a : apps) {
+                if (!initial(a.label).equals(current)) {
+                    current = initial(a.label);
+                    note(current);
+                }
+                list.addView(row(a));
+            }
+            if (isDefaultHome()) homeButton("Change home screen app");
+        } else {
             TextView title = text(32, Color.WHITE);
             title.setText(letter);
             list.addView(title);
+            for (App a : apps) {
+                if (initial(a.label).equals(letter)) list.addView(row(a));
+            }
         }
-        for (App a : apps) {
-            boolean wanted = letter == null
-                    ? favorites.contains(a.component.flattenToString())
-                    : initial(a.label).equals(letter);
-            if (wanted) list.addView(row(a));
+        // rows rise in one after the other
+        for (int i = 0; i < Math.min(list.getChildCount(), 14); i++) {
+            View v = list.getChildAt(i);
+            v.setTranslationY(dp(28));
+            v.setScaleX(.92f);
+            v.setScaleY(.92f);
+            v.setPivotX(0);
+            v.animate().translationY(0).scaleX(1).scaleY(1)
+                    .setStartDelay(i * 22L).setDuration(260)
+                    .setInterpolator(new DecelerateInterpolator()).start();
         }
-        if (letter == null && favorites.isEmpty()) {
-            TextView hint = text(16, 0xFFAAAAAA);
-            hint.setText("Slide A–Z on the right.\nPress and hold an app to add it here."
-                    + (icons.hasPack() ? "" : "\nInstall Lawnicons for the line logos."));
-            list.addView(hint);
+        scroll.post(this::animateScroll);
+    }
+
+    /** Rows curve away and fade near the top and bottom edges while scrolling. */
+    private void animateScroll() {
+        int height = scroll.getHeight();
+        if (height == 0) return;
+        int y = scroll.getScrollY();
+        waves.setShift(y);
+        float edge = dp(90);
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            float middle = v.getTop() + v.getHeight() / 2f - y;
+            float near = v == header
+                    ? Math.min(1f, y / (float) Math.max(1, header.getHeight()))
+                    : Math.max(0f, Math.min(1f, 1 - Math.min(middle, height - middle) / edge));
+            v.setAlpha(1 - .85f * near);
+            v.setTranslationX(v == header ? 0 : dp(36) * near * near);
         }
+    }
+
+    private boolean isDefaultHome() {
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        ResolveInfo r = getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+        return r != null && getPackageName().equals(r.activityInfo.packageName);
+    }
+
+    private void chooseHome() {
+        if (!isDefaultHome() && Build.VERSION.SDK_INT >= 29) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), 1);
+                return;
+            }
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+        } catch (RuntimeException e) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void homeButton(String label) {
+        TextView b = text(15, Color.BLACK);
+        b.setText(label);
+        b.setPadding(dp(20), dp(12), dp(20), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.WHITE);
+        bg.setCornerRadius(dp(24));
+        b.setBackground(bg);
+        b.setOnClickListener(v -> chooseHome());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.topMargin = dp(16);
+        list.addView(b, lp);
+    }
+
+    private void note(String value) {
+        TextView t = text(15, 0xFFAAAAAA);
+        t.setText(value);
+        t.setPadding(0, dp(12), 0, dp(4));
+        list.addView(t);
+    }
+
+    private void space(int height) {
+        list.addView(new View(this), new LinearLayout.LayoutParams(1, dp(height)));
     }
 
     private View row(App a) {
@@ -229,6 +303,16 @@ public class MainActivity extends Activity {
         name.setPadding(dp(22), 0, 0, 0);
         row.addView(name);
 
+        row.setOnTouchListener((v, e) -> { // shrink a little while pressed
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                v.setPivotX(0);
+                v.animate().scaleX(.94f).scaleY(.94f).setStartDelay(0).setDuration(90).start();
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1).scaleY(1).setStartDelay(0).setDuration(160).start();
+            }
+            return false;
+        });
         row.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER)

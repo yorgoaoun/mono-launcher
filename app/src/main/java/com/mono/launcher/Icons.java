@@ -22,12 +22,21 @@ class Icons {
     private final Map<String, String> names = new HashMap<>();
     private final Map<String, Drawable> cache = new HashMap<>();
     private Resources pack;
+    private long packVersion = -1;
 
     Icons(Context c) { context = c; reload(); }
 
     boolean hasPack() { return pack != null; }
 
     void reload() {
+        long version = 0;
+        try {
+            version = context.getPackageManager().getPackageInfo(PACK, 0).lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // not installed
+        }
+        if (version == packVersion) return; // keep the drawn icons, so scrolling stays smooth
+        packVersion = version;
         names.clear();
         cache.clear();
         pack = null;
